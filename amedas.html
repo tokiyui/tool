@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>解析雨量・LIDEN・推計気象分布・アメダス・等圧線 統合マップ</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
+<style>
+html,body{margin:0;height:100%;font-family:system-ui,"Hiragino Sans","Yu Gothic",sans-serif}
+#map{position:absolute;inset:0}
+#panel{position:absolute;top:10px;right:10px;z-index:1000;background:rgba(255,255,255,.93);padding:10px 12px;border-radius:8px;box-shadow:0 1px 6px rgba(0,0,0,.35);font-size:13px;max-width:240px}
+#panel label{display:block;margin:3px 0;cursor:pointer}
+#panel h4{margin:6px 0 2px;font-size:12px;color:#555}
+#panel input[type=range]{width:100%}
+#panel button{margin-top:6px;width:100%}
+#status{word-break:break-all;font-size:11px;color:#444;margin-top:6px;line-height:1.5;white-space:pre-line}
+.st{transform:scale(var(--s,1));transform-origin:center;position:absolute;left:-22px;top:-22px;width:44px;height:44px;pointer-events:none}
+.st svg{width:44px;height:44px;overflow:visible}
+.st b{position:absolute;left:50%;top:38px;transform:translateX(-50%);font-size:12px;padding:0 3px;border:1px solid #666;border-radius:3px;white-space:nowrap;color:#000}
+.isolbl{transform:translate(-50%,-50%);font-size:11px;font-weight:bold;color:#222;background:rgba(255,255,255,.75);padding:0 2px;border-radius:2px;white-space:nowrap;pointer-events:none}
+.pix img,.pix canvas{image-rendering:pixelated}
+.leaflet-div-icon{background:none;border:none}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <b>気象庁 統合マップ</b>
+  <h4>レイヤー</h4>
+  <label><input type="checkbox" id="l_wdist" checked> 推計気象分布（天気）</label>
+  <label><input type="checkbox" id="l_rasrf" checked> 解析雨量</label>
+  <label><input type="checkbox" id="l_liden" checked> LIDEN（落雷）</label>
+  <label><input type="checkbox" id="l_iso" checked> 等圧線（1hPa毎）</label>
+  <h4>アメダス表示</h4>
+  <label><input type="checkbox" id="a_temp" checked> 気温</label>
+  <label><input type="checkbox" id="a_wind" checked> 風（矢羽根・kt）</label>
+  <h4>天気の不透明度（解析雨量は100%）</h4>
+  <input type="range" id="op" min="10" max="100" value="70">
+  <button id="reload">最新に更新</button>
+  <div id="status"></div>
+</div>
+<script>
+const J = 'https://www.jma.go.jp/bosai/';
+const map = L.map('map', {center:[36,138], zoom:6, minZoom:4, maxZoom:12});
+L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',
+  {attribution:'地理院タイル / 気象庁', maxNativeZoom:18}).addTo(map);
+['wdist','rasrf','liden'].forEach((n,i)=>{const p=map.createPane(n);p.style.zIndex=300+i*10;p.style.pointerEvents='none'});
+map.createPane('iso').style.zIndex=420; map.getPane('iso').style.pointerEvents='none';
+map.createPane('amd').style.zIndex=450;
+
+const layers = {wdist:null, rasrf:null};
+const st = {};
+const $ = id => document.getElementById(id);
+const opacity = () => $('op').value/100;
+const log = () => $('status').textContent = Object.values(st).join('\n');
+async function getJSON(u){const r=await fetch(u,{cache:'no-store'});if(!r.ok)throw new Error(r.status);return r.json()}
+const jst = t => {
+  const d=new Date(Date.UTC(+t.slice(0,4),+t.slice(4,6)-1,+t.slice(6,8),+t.slice(8,10),+t.slice(10,12)));
+  d.setUTCHours(d.getUTCHours()+9);
+  return `${d.getUTCMonth()+1}/${d.getUTCDate()} ${String(d.getUTCHours()).padStart(2,'0')}:${String(d.getUTCMinutes()).padStart(2,'0')} JST`;
+};
+const defs = {
+  rasrf:{times:'rasrf/targetTimes.json',        dir:'rasrf',        el:'rasrf', label:'解析雨量',          nz:8}
+};
+const nowStr = () => { const n=new Date(), p=x=>String(x).padStart(2,'0');
+  return `${n.getUTCFullYear()}${p(n.getUTCMonth()+1)}${p(n.getUTCDate())}${p(n.getUTCHours())}${p(n.getUTCMinutes())}00`; };
+// 現在以前で最新の「実況・解析」行(basetime==validtime)を選ぶ
+function pickLatest(list){
+  const ok = list.filter(a=>a.validtime<=nowStr());
+  const an = ok.filter(a=>a.basetime===a.validtime);
+  const pool = an.length ? an : (ok.length ? ok : list);
+  return pool.reduce((a,b)=>a.validtime>b.validtime?a:b);
+}
+
+// 実況行の候補を新しい順に並べ、区分(none/immed)も変えながら、実際にタイルが取れる組合せを探す
+async function pickWorking(list, d, hour){
+  const now = nowStr();
+  const cands = list.filter(a=> hour ? (a.validtime.slice(0,10)===hour && a.validtime.slice(10,12)==='00' && a.basetime===a.validtime)
+                                     : (a.validtime<=now && a.basetime===a.validtime))
+                    .sort((a,b)=>b.validtime.localeCompare(a.validtime)).slice(0,8);
+  if(!cands.length) cands.push(pickLatest(list));
+  const probeTiles = [[5,28,12],[5,27,13]];   // 関東・近畿を含むタイル
+  for(const t of cands){
+    const members = [...new Set([t.member||'none','none','immed'])];
+    for(const m of members){
+      let ok=false, colored=false;
+      for(const [z,x,y] of probeTiles){
+        try{
+          const u=`${J}jmatile/data/${d.dir}/${t.basetime}/${m}/${t.validtime}/surf/${d.el}/${z}/${x}/${y}.png`;
+          const r=await fetch(u); if(!r.ok) continue; ok=true;
+          if(d.needColor){
+            const bmp=await createImageBitmap(await r.blob());
+            const c=document.createElement('canvas'); c.width=bmp.width; c.height=bmp.height;
+            const g=c.getContext('2d'); g.drawImage(bmp,0,0);
+            const px=g.getImageData(0,0,c.width,c.height).data;
+            for(let i=3;i<px.length;i+=16) if(px[i]>0){colored=true;break;}
+          }
+        }catch(e){}
+        if(ok && (!d.needColor||colored)) break;
+      }
+      if(ok && (!d.needColor||colored)) return {t, member:m};
+    }
+  }
+  const t=cands[0]; return {t, member:t.member||'none'};
+}
+
+
+let rasrfTpl = null, rasrfResolve; const rasrfReady = new Promise(r=>rasrfResolve=r);
+async function loadTiles(key, hour){
+  const d = defs[key]; let errs = 0;
+  try{
+    const list = await getJSON(J+'jmatile/data/'+d.times);
+    const {t, member} = await pickWorking(list, d, hour);   // 区分(none/immed)はURLに必要
+    let el = d.el, einfo = '', dir = d.dir, tt = t, mem = member, label0 = d.label;
+    const mk = (dr,bs,m,v,e)=>`${J}jmatile/data/${dr}/${bs}/${m}/${v}/surf/${e}/{z}/{x}/{y}.png`;
+    const url = mk(dir,tt.basetime,mem,tt.validtime,el);
+    rasrfTpl = url; rasrfResolve();
+    // 気象庁 kaikotan.properties の仕様: 要素rasrf / 偶数ズームのみ / z4〜z10 / 256px
+    const zinfo = '\n  (偶数ズームのみ z4〜z10)';
+    layers[key] = new JTile(url,{pane:key,opacity:1,tileSize:256,zoomOffset:0,uMin:4,uMax:10,even:true,minZoom:4,maxZoom:12,className:'pix'});
+    const label = `${label0}: ${jst(tt.validtime)}${einfo}${zinfo}`;
+    let oks = 0, first = '';
+    const upd = () => { st[key] = `${label}\n  タイル 成功${oks} / 失敗${errs}` + (errs&&first ? `\n  失敗例: ${first.replace(/^https:\/\/www\.jma\.go\.jp\/bosai\/jmatile\/data\//,'')}` : ''); log(); };
+    layers[key].on('tileload',()=>{ oks++; if(oks%5===1) upd(); });
+    layers[key].on('tileerror',e=>{ errs++; if(!first) first=(e.tile.dataset&&e.tile.dataset.url)||e.tile.src||''; upd(); });
+    if($('l_'+key).checked) layers[key].addTo(map);
+    st[key] = label;
+  }catch(e){ st[key] = `${d.label}: 取得失敗 (${e.message})`; rasrfResolve(); }
+  log();
+}
+
+// ---- 推計気象分布(天気) ----
+// 気象庁 suikei.properties の仕様: 要素 wthr / タイル512px / 偶数ズームのみ / 実在する最大ズーム10
+const JTile = L.TileLayer.extend({
+  _clampZoom(zoom){
+    const o=this.options, off=o.zoomOffset||0;
+    let u = Math.min(Math.max(zoom+off, o.uMin), o.uMax);
+    if(o.even && u%2) u -= 1;            // 偶数ズームのみ存在
+    return u - off;
+  }
+});
+
+// 推計気象分布(天気)に解析雨量との整合補正を加えたレイヤー:
+// 解析雨量が無い場所の「雨・雨または雪・雪」(有彩色で橙以外)を、くもりの灰色に置き換える
+let cloudRGB = [170,170,170];
+const WxLayer = L.GridLayer.extend({
+  initialize(tpl, opts){ this._tpl = tpl; L.setOptions(this, opts); },
+  _clampZoom(zoom){
+    const o=this.options, off=o.zoomOffset||0;
+    let u = Math.min(Math.max(zoom+off, o.uMin), o.uMax);
+    if(o.even && u%2) u -= 1;
+    return u - off;
+  },
+  createTile(coords, done){
+    const cv = document.createElement('canvas'); cv.width = cv.height = 512;
+    const zu = coords.z + (this.options.zoomOffset||0);
+    cv.dataset.url = this._tpl.replace('{z}',zu).replace('{x}',coords.x).replace('{y}',coords.y);
+    this._draw(cv, coords, zu).then(()=>done(null,cv), e=>done(e,cv));
+    return cv;
+  },
+  async _draw(cv, coords, zu){
+    const load = async u => { try{ const r=await fetch(u); if(!r.ok) return null; return await createImageBitmap(await r.blob()); }catch(e){ return null; } };
+    const g = cv.getContext('2d', {willReadFrequently:true});
+    const wi = await load(cv.dataset.url);
+    if(!wi) return;
+    g.drawImage(wi,0,0,512,512);
+    await Promise.race([rasrfReady, new Promise(r=>setTimeout(r,8000))]);
+    if(!rasrfTpl) return;
+    // 同じ範囲の解析雨量(256pxタイル)を512pxに並べて、雨の有無マスクを作る
+    const rc = document.createElement('canvas'); rc.width = rc.height = 512;
+    const rg = rc.getContext('2d', {willReadFrequently:true});
+    const get = (x,y) => load(rasrfTpl.replace('{z}',zu).replace('{x}',x).replace('{y}',y));
+    if((this.options.zoomOffset||0)===0){   // 512タイル1枚 = 解析雨量256タイル2x2
+      const bs = await Promise.all([[0,0],[1,0],[0,1],[1,1]].map(([i,j])=>get(coords.x*2+i, coords.y*2+j)));
+      bs.forEach((b,k)=>{ if(b) rg.drawImage(b,(k%2)*256,(k>>1)*256,256,256); });
+    }else{                                   // 512タイル1枚 = 解析雨量256タイル1枚(2倍拡大)
+      const b = await get(coords.x, coords.y); if(b) rg.drawImage(b,0,0,512,512);
+    }
+    const wd = g.getImageData(0,0,512,512), w = wd.data, rd = rg.getImageData(0,0,512,512).data;
+    const cnt = new Map();
+    for(let i=0;i<w.length;i+=4){   // くもりの灰色(タイル内で最も多い無彩色)を拾う
+      if(w[i+3]===0) continue;
+      const mx=Math.max(w[i],w[i+1],w[i+2]), mn=Math.min(w[i],w[i+1],w[i+2]);
+      if(mx-mn<=18 && mx<235){ const k=w[i]+','+w[i+1]+','+w[i+2]; cnt.set(k,(cnt.get(k)||0)+1); }
+    }
+    let best=null, bn=0; cnt.forEach((n,k)=>{ if(n>bn){ bn=n; best=k; } });
+    if(best && bn>200) cloudRGB = best.split(',').map(Number);
+    for(let i=0;i<w.length;i+=4){
+      if(w[i+3]===0) continue;
+      const r=w[i], gg=w[i+1], b=w[i+2];
+      const orange = r>200 && r-b>100;                       // 晴れ
+      const neutral = Math.max(r,gg,b)-Math.min(r,gg,b)<=18; // くもり・白
+      if(orange || neutral) continue;
+      if(rd[i+3]===0){ w[i]=cloudRGB[0]; w[i+1]=cloudRGB[1]; w[i+2]=cloudRGB[2]; }  // 解析雨量なし → くもり
+    }
+    g.putImageData(wd,0,0);
+  }
+});
+
+// 512pxタイルの番号付けは(H1)URLのzで2^(z-1)分割 か (H3)2^z分割 のどちらかを実測で判定
+function tcoord(lat,lon,z,conv){
+  const n = 2**(conv==='H1' ? z-1 : z), r = lat*Math.PI/180;
+  return [Math.floor((lon+180)/360*n), Math.floor((1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*n)];
+}
+const PROBE_CITIES=[[35.7,139.7],[34.7,135.5],[43.1,141.4],[33.6,130.4],[36.6,136.6]];
+async function colorAt(tpl, z, conv){   // 全国5地点のうち、色のあるタイルの数
+  let c=0;
+  await Promise.all(PROBE_CITIES.map(async([la,lo])=>{
+    const [x,y]=tcoord(la,lo,z,conv);
+    try{
+      const r=await fetch(tpl.replace('{z}',z).replace('{x}',x).replace('{y}',y)); if(!r.ok) return;
+      const bmp=await createImageBitmap(await r.blob());
+      const cv=document.createElement('canvas'); cv.width=bmp.width; cv.height=bmp.height;
+      const g=cv.getContext('2d'); g.drawImage(bmp,0,0);
+      const px=g.getImageData(0,0,cv.width,cv.height).data;
+      for(let i=3;i<px.length;i+=16) if(px[i]>0){ c++; return; }
+    }catch(e){}
+  }));
+  return c;
+}
+async function loadSuikei(hour){
+  const label='推計気象分布(天気)';
+  try{
+    const list = await getJSON(J+'jmatile/data/suikeikishou/targetTimes.json');
+    const cands = list.filter(a=> hour ? (a.validtime.slice(0,10)===hour && a.validtime.slice(10,12)==='00') : a.validtime<=nowStr()).sort((a,b)=>b.validtime.localeCompare(a.validtime)).slice(0,6);
+    if(!cands.length) throw new Error('時刻なし');
+    let found=null, rep='';
+    for(const t of cands){
+      const m = t.member||'none';
+      const tpl = `${J}jmatile/data/suikeikishou/${t.basetime}/${m}/${t.validtime}/surf/wthr/{z}/{x}/{y}.png`;
+      for(const conv of ['H1','H3']){
+        const [a,b] = await Promise.all([colorAt(tpl,6,conv), colorAt(tpl,8,conv)]);
+        rep = `${jst(t.validtime)} 番号方式${conv}: z6=${a}/5 z8=${b}/5`;
+        if(a+b>0){ found={t,tpl,conv}; break; }
+      }
+      if(found) break;
+    }
+    const f = found || {t:cands[0], conv:'H1',
+      tpl:`${J}jmatile/data/suikeikishou/${cands[0].basetime}/${cands[0].member||'none'}/${cands[0].validtime}/surf/wthr/{z}/{x}/{y}.png`};
+    if(layers.wdist) map.removeLayer(layers.wdist);
+    let errs=0, oks=0, first='';
+    layers.wdist = new WxLayer(f.tpl,{pane:'wdist',opacity:opacity(),tileSize:512,zoomOffset:f.conv==='H1'?0:-1,
+      uMin:4,uMax:10,even:true,minZoom:4,maxZoom:12,className:'pix'});
+    const base = found ? `${label}: ${jst(f.t.validtime)}\n  (512px・偶数ズーム・番号方式${f.conv}・解析雨量なしの雨は曇りに補正)`
+                       : `${label}: 色のあるタイルなし\n  ${rep}`;
+    const upd = () => { st.wdist = `${base}\n  タイル 成功${oks} / 失敗${errs}` + (errs&&first?`\n  失敗例: ${first.replace(J+'jmatile/data/','')}`:''); log(); };
+    layers.wdist.on('tileload',()=>{ oks++; if(oks%5===1) upd(); });
+    layers.wdist.on('tileerror',e=>{ errs++; if(!first) first=e.tile.src; upd(); });
+    if($('l_wdist').checked) layers.wdist.addTo(map);
+    upd();
+  }catch(e){ st.wdist = `${label}: 取得失敗 (${e.message})`; log(); }
+}
+
+// ---- LIDEN (GeoJSONの点) ----
+let lidenLayer = null;
+async function loadLiden(){
+  try{
+    let data=null, t=null;
+    for(const f of ['targetTimes_N3.json','targetTimes_N1.json']){
+      try{
+        const list = await getJSON(J+'jmatile/data/nowc/'+f);
+        const cand = list.filter(a=>a.basetime===a.validtime && a.validtime<=nowStr())
+                         .sort((a,b)=>b.validtime.localeCompare(a.validtime)).slice(0,3);
+        for(const c of cand){
+          try{ data = await getJSON(`${J}jmatile/data/nowc/${c.basetime}/none/${c.validtime}/surf/liden/data.geojson`); t=c; break; }catch(e){}
+        }
+        if(data) break;
+      }catch(e){}
+    }
+    if(!data) throw new Error('data.geojson');
+    if(lidenLayer) map.removeLayer(lidenLayer);
+    lidenLayer = L.geoJSON(data,{pane:'liden',
+      pointToLayer:(f,ll)=>L.circleMarker(ll,{pane:'liden',radius:5,color:'#000',weight:1,fillColor:'#ffe600',fillOpacity:.95,interactive:false}),
+      style:()=>({color:'#e6b800',weight:2,interactive:false})});
+    if($('l_liden').checked) lidenLayer.addTo(map);
+    st.liden = `LIDEN: ${jst(t.validtime)} (${(data.features||[]).length}件)`;
+  }catch(e){ st.liden = `LIDEN: 取得失敗 (${e.message})`; }
+  log();
+}
+
+// ---- アメダス ----
+let table=null, amd=null, amdGroup=L.layerGroup().addTo(map), isoGroup=L.layerGroup().addTo(map);
+function tcolor(t){
+  const s=[[-10,'#7aa7ff'],[0,'#9fd8ff'],[10,'#b6f0b0'],[20,'#fff59a'],[30,'#ffb36b'],[38,'#ff6b6b']];
+  if(t<=s[0][0])return s[0][1]; for(let i=1;i<s.length;i++) if(t<=s[i][0])return s[i][1]; return s[s.length-1][1];
+}
+// 矢羽根: dir=風が吹いてくる方位(度), ms=風速(m/s)。羽根は5kt刻み
+function barb(dir, ms){
+  let kt = Math.round(ms*1.9438/5)*5;
+  if(kt<5) return `<svg viewBox="0 0 44 44"><circle cx="22" cy="22" r="5" fill="none" stroke="#000" stroke-width="1.4"/></svg>`;
+  let g = `<line x1="22" y1="22" x2="22" y2="2"/>`, y = (kt===5)?6:2, n = kt;
+  while(n>=50){ g+=`<polygon points="22,${y} 33,${y+2} 22,${y+7}"/>`; y+=8; n-=50; }
+  while(n>=10){ g+=`<line x1="22" y1="${y+4}" x2="32" y2="${y}"/>`; y+=4; n-=10; }
+  if(n>=5){ g+=`<line x1="22" y1="${y+4}" x2="27" y2="${y+2}"/>`; }
+  return `<svg viewBox="0 0 44 44"><g transform="rotate(${dir} 22 22)" stroke="#000" fill="#000" stroke-width="1.5" stroke-linecap="round">${g}</g></svg>`;
+}
+async function loadAmedas(hour){
+  try{
+    if(!table) table = await getJSON(J+'amedas/const/amedastable.json');
+    let key, shown;
+    if(hour){   // UTCの正時 → JSTのHH:00 のファイル名
+      const d = new Date(Date.UTC(+hour.slice(0,4),+hour.slice(4,6)-1,+hour.slice(6,8),+hour.slice(8,10))+9*3600e3);
+      const p2 = x=>String(x).padStart(2,'0');
+      key = `${d.getUTCFullYear()}${p2(d.getUTCMonth()+1)}${p2(d.getUTCDate())}${p2(d.getUTCHours())}0000`;
+      shown = `${d.getUTCMonth()+1}/${d.getUTCDate()} ${p2(d.getUTCHours())}:00`;
+    }else{
+      const lt = (await (await fetch(J+'amedas/data/latest_time.txt',{cache:'no-store'})).text()).trim();
+      key = lt.replace(/[-:T]/g,'').slice(0,12)+'00'; shown = `${lt.slice(5,10).replace('-','/')} ${lt.slice(11,16)}`;
+    }
+    amd = await getJSON(J+`amedas/data/map/${key}.json`);
+    st.amd = `アメダス: ${shown} JST`;
+  }catch(e){ st.amd=`アメダス: 取得失敗 (${e.message})`; }
+  log(); drawAmedas(); drawIso();
+}
+const v = a => (a && a[0]!=null && (a[1]===0||a[1]==null)) ? a[0] : null;
+const ll = s => [s.lat[0]+s.lat[1]/60, s.lon[0]+s.lon[1]/60];
+function drawAmedas(){
+  amdGroup.clearLayers();
+  if(!amd||!table) return;
+  const showT=$('a_temp').checked, showW=$('a_wind').checked;
+  if(!(showT||showW)) return;
+  const b = map.getBounds().pad(0.05);
+  for(const id in amd){
+    const s = table[id]; if(!s) continue;
+    const [lat,lon] = ll(s);
+    if(!b.contains([lat,lon])) continue;
+    const d = amd[id], t=v(d.temp), w=v(d.wind), wd=v(d.windDirection);
+    if(t==null&&w==null) continue;
+    let html='';
+    if(showW&&w!=null) html+=barb(wd? wd*22.5 : 0, wd? w : 0);
+    if(showT&&t!=null) html+=`<b style="background:${tcolor(t)}">${t.toFixed(1)}</b>`;
+    if(!html) continue;
+    L.marker([lat,lon],{pane:'amd',interactive:false,
+      icon:L.divIcon({className:'',html:`<div class="st">${html}</div>`,iconSize:[0,0]})}).addTo(amdGroup);
+  }
+}
+// ---- 等圧線: アメダス海面気圧をIDW補間 → d3-contourで等値線化 ----
+function drawIso(){
+  isoGroup.clearLayers();
+  if(!$('l_iso').checked||!amd||!table) return;
+  const pts=[];
+  for(const id in amd){ const s=table[id], p=v(amd[id].normalPressure); if(s&&p!=null){ const [la,lo]=ll(s); pts.push([la,lo,p]); } }
+  if(pts.length<10) return;
+  const bd = map.getBounds().pad(0.1), N=bd.getNorth(), S=bd.getSouth(), W=bd.getWest(), E=bd.getEast();
+  const nx=130, ny=Math.max(30,Math.round(nx*(N-S)/(E-W)*1.2));
+  const vals=new Float64Array(nx*ny);
+  for(let j=0;j<ny;j++){
+    const la=N-(N-S)*j/(ny-1);
+    for(let i=0;i<nx;i++){
+      const lo=W+(E-W)*i/(nx-1); let sw=0, sv=0;
+      for(const q of pts){
+        const dx=(q[1]-lo)*Math.cos(la*Math.PI/180), dy=q[0]-la, d2=dx*dx+dy*dy+0.05;
+        const w=1/(d2*d2); sw+=w; sv+=w*q[2];
+      }
+      vals[j*nx+i]=sv/sw;
+    }
+  }
+  const mn=d3.min(vals), mx=d3.max(vals);
+  const th=d3.range(Math.ceil(mn), mx, 1);
+  const cs=d3.contours().size([nx,ny]).thresholds(th)(Array.from(vals));
+  for(const c of cs){
+    const wgt = c.value%20===0 ? 2.6 : (c.value%4===0 ? 1.6 : 0.8);   // 20hPa:太 / 4hPa:中 / 1hPa:細
+    const lab = c.value%4===0 || map.getZoom()>=8;                  // 数字は4hPa毎、拡大時は全線
+    for(const poly of c.coordinates) for(const ring of poly){
+      const line = ring.map(([x,y])=>[N-(N-S)*(y-0.5)/(ny-1), W+(E-W)*(x-0.5)/(nx-1)]);
+      L.polyline(line,{pane:'iso',color:'#222',weight:wgt,opacity:.8,interactive:false,smoothFactor:1}).addTo(isoGroup);
+      if(lab && line.length>12){
+        const m=line[Math.floor(line.length/2)];
+        if(b0(m)) L.marker(m,{pane:'iso',interactive:false,
+          icon:L.divIcon({className:'',html:`<div class="isolbl">${c.value}</div>`,iconSize:[0,0]})}).addTo(isoGroup);
+      }
+    }
+  }
+}
+const b0 = m => map.getBounds().contains(m);
+
+const setScale=()=>document.documentElement.style.setProperty('--s', Math.min(1,Math.max(0.45,(map.getZoom()-3)/5)));
+setScale();
+map.on('zoomend', setScale);
+map.on('moveend zoomend', ()=>{drawAmedas(); drawIso();});
+['a_temp','a_wind'].forEach(i=>$(i).onchange=drawAmedas);
+$('l_iso').onchange=drawIso;
+$('l_liden').onchange=e=>{ if(!lidenLayer)return; e.target.checked?lidenLayer.addTo(map):map.removeLayer(lidenLayer); };
+Object.keys(layers).forEach(k=>$('l_'+k).onchange=e=>{
+  if(!layers[k])return; e.target.checked?layers[k].addTo(map):map.removeLayer(layers[k]);
+});
+$('op').oninput=()=>{ if(layers.wdist) layers.wdist.setOpacity(opacity()); };
+async function loadAll(){
+  // 推計気象分布・解析雨量・アメダスのうち、すべてに存在する最新の「正時」に揃える
+  try{
+    const [sl, rl, lt] = await Promise.all([
+      getJSON(J+'jmatile/data/suikeikishou/targetTimes.json'),
+      getJSON(J+'jmatile/data/rasrf/targetTimes.json'),
+      fetch(J+'amedas/data/latest_time.txt',{cache:'no-store'}).then(r=>r.text())]);
+    const now = nowStr();
+    const lastH = (list, needBase) => list.filter(a=>a.validtime<=now && a.validtime.slice(10,12)==='00' && (!needBase||a.basetime===a.validtime))
+                                          .map(a=>a.validtime.slice(0,10)).sort().pop();
+    const ad = new Date(lt.trim()); ad.setUTCMinutes(0,0,0);
+    const p2 = x=>String(x).padStart(2,'0');
+    const hs = [lastH(sl,false), lastH(rl,true), `${ad.getUTCFullYear()}${p2(ad.getUTCMonth()+1)}${p2(ad.getUTCDate())}${p2(ad.getUTCHours())}`];
+    const T = hs.filter(Boolean).sort()[0];
+    st.hour = `基準時刻(正時): ${jst(T+'0000')}`;
+    loadTiles('rasrf',T); loadSuikei(T); loadAmedas(T); loadLiden();
+  }catch(e){
+    st.hour = `正時の判定に失敗(最新時刻で表示): ${e.message}`; log();
+    loadTiles('rasrf'); loadSuikei(); loadAmedas(); loadLiden();
+  }
+}
+$('reload').onclick=loadAll;
+loadAll(); setInterval(loadAll, 5*60*1000);
+</script>
+</body>
+</html>
