@@ -14,7 +14,13 @@ import requests
 # =========================
 # 日付指定(YYYYMMDDHH JST)
 # =========================
-date = "2025053112"
+#240205 21JST(nantei)
+#250319 09JST(nantei)
+#240602~04 15JST(heat instability)
+#250905 12JST(Typhoon)
+#250531 12JST(UCL)
+#260124 12JST(winter pattern)
+date = "2025053112"	
 
 yyyy = date[:4]
 mm = date[4:6]
