@@ -19,7 +19,6 @@
 
 # 自分用 
 - [リンク集（暫定）](https://tokiyui.github.io/tool/index.html): ただのリンク集です。作成中。
-- [現場被りチェックページ](https://tokiyui.github.io/tool/my.html): とき宣、小倉唯、石原夏織、水瀬いのりのイベントスケジュールを同時に表示。
 
 # Pythonツール
 pythonディレクトリ以下にある各ファイルです。クリックするとダウンロードされます。
