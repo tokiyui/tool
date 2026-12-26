@@ -12,12 +12,14 @@
 - [風速・波高実況](https://tokiyui.github.io/tool/windwave.html): アメダス風速、灯台風、ナウファス、船舶観測、ブイ観測などを重ね合わせます。
 - [衛星海上風](https://tokiyui.github.io/tool/ASCAT.html): dapiyaのページから取得した各衛星による海上風を一覧表示。
 - [水蒸気流入監視](https://tokiyui.github.io/tool/pwv.html): アメダスおよびそらまめくん（大気汚染監視）の風データとGNSS可降水量を表示します。
-- [予想エマグラム](https://tokiyui.github.io/tool/emagram.html): データ元はWM（察して）
-- [鉛直時間断面図](https://tokiyui.github.io/Danmen/): GSM、MSM、GFS（NCEP）、IFS（ECMWF）、METFR（フランス）の東京付近の鉛直ー時間断面図
-- [寒気帳票](https://tokiyui.github.io/tool/coldair.html): 高層気象観測地点における各層の気温予想。ECMWF-AIFSによる総観場の予測精度のチェックを兼ねる。
 - [カラーFax天気図](https://tokiyui.github.io/Faxmap/): 色付きのFax天気図のようなもの。
 - [局地天気図](https://tokiyui.github.io/Faxmap/local.html): 自動で局地解析天気図を作成。
-  
+
+# 地点予報ツール
+- [予想エマグラム](https://tokiyui.github.io/tool/emagram.html)
+- [鉛直時間断面図](https://tokiyui.github.io/tool/danmen.html)
+- [寒気帳票](https://tokiyui.github.io/tool/coldair.html)
+
 # 自分用 
 - [リンク集（暫定）](https://tokiyui.github.io/tool/index.html): ただのリンク集です。作成中。
 - [現場被りチェックページ](https://tokiyui.github.io/tool/my.html): とき宣、小倉唯、石原夏織、水瀬いのりのイベントスケジュールを同時に表示。
