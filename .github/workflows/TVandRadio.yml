@@ -1,4 +1,4 @@
-name: Python application
+name: TVandRadio application
 
 on:
   schedule:
