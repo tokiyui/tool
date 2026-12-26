@@ -2,8 +2,6 @@
 - [コンプリート確率計算](https://tokiyui.github.io/tool/rawphoto.html): アイドルの生写真(など)のコンプリート確率を計算するツールです。
 - [RealtimeMoon](https://tokiyui.github.io/tool/moon.html): 月の位置や満ち欠けの状況をリアルタイムで表示(1秒ごとに自動更新)するツールです。
 - [野球の統計計算機](https://tokiyui.github.io/tool/batter.html): 各種セイバーメトリクス指標を計算するツールです。
-- [ときめき♡ルーレット](https://tokiyui.github.io/tool/roulette/index.html): 超ときめき♡宣伝部の個人アー写が切り替わります。クリックで一時停止して遊ぶことができます。
-- [とき宣カレンダー](https://tokiyui.github.io/tool/toki_event.html): 超ときめき♡宣伝部の結成以降のイベント一覧をイベンターノートから取得。登録漏れのチェック&データベースができる日を夢見て・・・
 - [共演イベント検索](https://tokiyui.github.io/tool/common.html): イベンターノートから、指定した2組のアーティストが共演したイベントを抽出します。
   
 # 気象関係
