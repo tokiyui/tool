@@ -30,4 +30,4 @@ jobs:
         env:
           TokisenCalendar: ${{ secrets.TokisenCalendar }}
         run: |
-          python TVandRadio.py
+          python python/TVandRadio.py
