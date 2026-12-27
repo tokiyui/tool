@@ -25,6 +25,7 @@ base_url = "https://historical-forecast-api.open-meteo.com/v1/forecast"
 
 models = [
     ("jma_gsm", "GSM"),
+    ("cmc_gem_gdps", "CMC"),
     ("ncep_aigfs025", "AIGFS"),
     ("gfs_global", "NCEP"),
     ("ecmwf_ifs025", "ECMWF"),
